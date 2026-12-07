@@ -15,3 +15,7 @@
 - Use synthetic regression fixtures plus independent live canaries. Separate SDK, installed-plugin and human-click verification.
 - Legacy code remains for comparison only. Do not change global Codex configuration or build a second Thread history/control store.
 - The user explicitly authorized full access for this plugin's WakeWire sessions: approvalPolicy never, danger-full-access, and RemNote MCP default_tools_approval_mode approve. Apply and verify these settings on each owned session, including resume/fork. Do not restore routine RemNote approval prompts or change other workflows' global settings.
+
+## 合并前验证
+
+向 `main` 的改动通过 PR 提交。执行 `npm test`、`npm run build` 和 `npm run test:browser`，使用示例配置和隔离的宿主界面。 仅在当前候选提交的 GitHub Actions 检查 `pr-gate` 成功、没有冲突或有效的变更请求时合并。更新候选提交后重新验证。
