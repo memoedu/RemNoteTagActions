@@ -1,0 +1,41 @@
+name: Pull request validation
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    name: pr-gate
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+      - name: Install test dependencies
+        shell: bash
+        run: |
+          npm ci
+      - name: Prepare isolated configuration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = 'D:/AppData/RemNoteTagActions'
+          New-Item -ItemType Directory -Path $folder -Force | Out-Null
+          New-Item -ItemType Directory -Path 'D:/Artifacts/RemNoteTagActions' -Force | Out-Null
+          $c = Get-Content -Raw config.example.json | ConvertFrom-Json
+          $c.artifactsRoot = Join-Path $env:RUNNER_TEMP 'tag-actions'
+          $c.codexPath = Join-Path $env:RUNNER_TEMP 'fixture-codex.exe'
+          $c | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $folder 'config.json') -Encoding utf8NoBOM
+      - name: Test the plugin, SDK and isolated browser
+        shell: bash
+        run: |
+          npm test
+          npm run build
+          npm run test:browser
