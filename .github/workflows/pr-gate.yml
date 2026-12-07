@@ -28,6 +28,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $folder = 'D:/AppData/RemNoteTagActions'
           New-Item -ItemType Directory -Path $folder -Force | Out-Null
+          New-Item -ItemType Directory -Path 'D:/Artifacts/RemNoteTagActions' -Force | Out-Null
           $c = Get-Content -Raw config.example.json | ConvertFrom-Json
           $c.artifactsRoot = Join-Path $env:RUNNER_TEMP 'tag-actions'
           $c.codexPath = Join-Path $env:RUNNER_TEMP 'fixture-codex.exe'
