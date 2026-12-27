@@ -8,6 +8,7 @@ import {messagesFromNative} from '../src/native.mjs';
 import {serve,imageType} from '../src/server.mjs';
 import {jsonRead,jsonWrite} from '../src/io.mjs';
 import {NativeRpcError} from '../src/wakewire.mjs';
+import {sharedPluginBinding} from '../src/shared-host.mjs';
 
 async function fixture() {
   const root=await mkdtemp('D:/Artifacts/RemNoteTagActions/test-');await mkdir(join(root,'plugin'));await writeFile(join(root,'plugin/index.html'),'<!--LOCAL_BOOTSTRAP-->');
@@ -40,6 +41,14 @@ test('idle probe finds an eligible tag without writes or native delivery and lea
   assert.equal(await f.runtime.probe(),false);assert.equal(f.writes.length,1);
   f.runtime.handlers['test-handler'].verify=async(runtime,job,options)=>{assert.equal(options.record,false);return {completed:true};};
   assert.equal(await f.runtime.probe(),true);assert.equal(f.writes.length,1);assert.equal(f.deliveries.size,1);
+});
+test('idle transport classifies sidebar polling and static assets without treating a write as passive',async()=>{
+  const f=await fixture(),config={...f.runtime.config,version:3,mcpUrl:'http://127.0.0.1:43210/mcp',workspace:f.root,wakewireHome:f.root,codexPath:join(f.root,'codex.exe'),nativeProjectId:'fixture',nativePermissions:{approvalPolicy:'never',sandbox:'danger-full-access',mcpServers:{remnote:'approve'}}};
+  const file=join(f.root,'config.json');await jsonWrite(file,config);await jsonWrite(join(config.dataRoot,'transport.json'),{token:'a'.repeat(64)});
+  const binding=await sharedPluginBinding(file);
+  for(const url of ['/health','/manifest.json','/api/status','/api/actions','/api/chats/job-1?cursor=older'])assert(binding.isPassive({method:'GET',url}));
+  assert(binding.isPassive({method:'POST',url:'/api/plugin'}));assert(binding.isPassive({method:'OPTIONS',url:'/api/request'}));
+  for(const url of ['/api/request','/api/chats','/api/chats/job-1/messages','/api/chats/job-1/stop'])assert(!binding.isPassive({method:'POST',url}));
 });
 test('lost native creation response never creates another Thread on polling or retry',async()=>{
   const f=await fixture();f.setEnqueueThrows(true);
