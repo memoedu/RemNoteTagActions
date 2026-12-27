@@ -34,3 +34,16 @@ test('native confirmations require an explicit response to the matching live Thr
 test('authorized full access reaches WakeWire as session-scoped native configuration',()=>{
   assert.deepEqual(sessionOverrides({nativePermissions:{approvalPolicy:'never',sandbox:'danger-full-access',mcpServers:{remnote:'approve'}}}),['approval_policy="never"','sandbox_mode="danger-full-access"','mcp_servers.remnote.default_tools_approval_mode="approve"']);
 });
+test('native work uses the same verified local RemNote MCP as the trigger scanner',async()=>{
+  const config={workspace:'D:/Workspaces/example',nativeProjectId:'project',mcpUrl:'http://127.0.0.1:43101/mcp',nativePermissions:{approvalPolicy:'never',sandbox:'danger-full-access',mcpServers:{remnote:'approve'}}};
+  assert(sessionOverrides(config).includes('mcp_servers.remnote.url="http://127.0.0.1:43101/mcp"'));
+  let url='http://127.0.0.1:19782/mcp/remnote';
+  const session={alive:true,connect:async()=>session,close:async()=>{},request:async method=>{
+    if(method==='project/read')return {project:{roots:[{path:config.workspace}]}};
+    if(method==='config/read')return {config:{approval_policy:'never',sandbox_mode:'danger-full-access',mcp_servers:{remnote:{url,default_tools_approval_mode:'approve'}}}};
+    throw Error('Unexpected method '+method);
+  }};
+  const native=new NativeThreads(config,{sessionFactory:()=>session});
+  await assert.rejects(native.check(),/RemNote MCP 地址未生效/);
+  url=config.mcpUrl;assert.equal((await native.check()).visible,true);
+});
