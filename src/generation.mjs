@@ -15,7 +15,7 @@ export const generation = {
 格式：{"version":1,"outcome":"completed","rootId":"${job.remId}","expectedNodes":[{"remId":"每个新增或改动的节点ID","title":"MCP回读的完整title","parentRemId":"回读的父ID"}],"consumedInstructionIds":["仅列实际移动到trash的纯指令叶ID"],"summary":"完成内容"}。
 expectedNodes 必须覆盖全部新增和修改节点，不列未动的节点。只有内容已完成且回读一致才写 outcome=completed；无法完成写 outcome=blocked 并说明 reason。后续用户补充后继续同一 Thread，完成后更新同一回执。回执属于本地运行数据，不提交 Git。原始快照在 ${join(runtime.config.dataRoot,'jobs',job.id,'before.json')}，仅用于保护和核对，不得把预期答案写回输入。`;
   },
-  async verify(runtime,job) {
+  async verify(runtime,job,{record=true}={}) {
     const result=await jsonRead(join(runtime.config.dataRoot,'jobs',job.id,'result.json'),null);
     if(!result||result.outcome!=='completed')return {completed:false,reason:result?.reason??'等待 Thread 完成内容并提交回读记录'};
     const before=await jsonRead(join(runtime.config.dataRoot,'jobs',job.id,'before.json'));
@@ -24,7 +24,7 @@ expectedNodes 必须覆盖全部新增和修改节点，不列未动的节点。
     const rule=runtime.rule(job.ruleId), oldRoot=before.nodes[job.remId], currentRoot=after.nodes[job.remId];
     if(currentRoot.tags.includes(rule.completedTagId)&&!currentRoot.tags.includes(rule.triggerTagId))currentRoot.tags=[...currentRoot.tags.filter(t=>![rule.triggerTagId,rule.completedTagId].includes(t)),...oldRoot.tags.filter(t=>[rule.triggerTagId,rule.completedTagId].includes(t))].sort();
     await verifyGeneration({before,after,result,trashRemId:runtime.config.trashRemId,read:id=>runtime.mcp.read(id)});
-    await jsonWrite(join(runtime.config.dataRoot,'jobs',job.id,'verified.json'),{at:new Date().toISOString(),result,after});
+    if(record)await jsonWrite(join(runtime.config.dataRoot,'jobs',job.id,'verified.json'),{at:new Date().toISOString(),result,after});
     return {completed:true};
   }
 };

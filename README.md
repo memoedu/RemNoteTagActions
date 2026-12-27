@@ -26,6 +26,10 @@ RemNote 原生插件：标签生成和右侧助手均通过既有 WakeWire 的�
 
 ## 本机运行
 
+Windows 可由现有 DecisionWorkbench 本地插件入口按需托管。公共端口和身份保持原值，后台只读检查触发标签，真实任务调用原工作进程；未结束的原生回合保留连接，任务完成且空闲后退出。已安装插件的注册心跳通过共享入口回读，不唤醒专用工作进程。
+
+后台业务读取使用本机 RemNote MCP 的正式 HTTP 入口 `http://127.0.0.1:43101/mcp`，通过原 SDK 检查知识库和标签身份。原生 Codex 回合的独立会话配置仍由 WakeWire 管理。
+
 配置样例见 `config.example.json`。真实配置在 `D:/AppData/RemNoteTagActions/config.json`；填入原生 `project/list` 返回的 Project ID、对应工作目录，以及 WakeWire `sessions.codexPaths` 已允许的 Codex 运行时绝对路径。没有拥有者 Thread 配置。继承已有本机 Codex 登录和模型配置，完整访问策略只覆盖本插件的会话，不修改全局设置；服务启动会回读配置核验权限，WakeWire 不可用时保留待处理状态。
 
 ```powershell
