@@ -5,6 +5,8 @@ import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {jsonRead,jsonWrite,id} from './io.mjs';
 import {unfinished} from './runtime.mjs';
 
+export const pluginFiles={'/':'index.html','/index.html':'index.html','/manifest.json':'manifest.json','/index.js':'index.js','/header.js':'header.js','/menu.js':'menu.js','/sidebar.js':'sidebar.js','/icon.svg':'icon.svg','/chat.svg':'chat.svg'};
+
 export function authorized(request,token) {
   const supplied=request.headers.authorization?.replace(/^Bearer /,'')??'';
   const a=Buffer.from(supplied),b=Buffer.from(token);
@@ -16,7 +18,7 @@ export function imageType(bytes) {
   if(bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP')return 'webp';
   throw Error('支持 PNG、JPEG、WebP 图片');
 }
-export function createHandler(runtime,{token,getPort,health=()=>({busy:false,bridgeError:null})}) {
+export function createHandler(runtime,{token,getPort,health=()=>({busy:false,bridgeError:null}),getCapabilities=()=>runtime.capabilities}) {
   const {config}=runtime;
   const respond=(res,status,value,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});res.end(status===204?undefined:JSON.stringify(value));};
   async function body(req) {
@@ -35,8 +37,8 @@ export function createHandler(runtime,{token,getPort,health=()=>({busy:false,bri
       if(api&&req.method==='OPTIONS')return respond(res,204,null,{...cors,'Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type'});
       if(path==='/health')return respond(res,200,{app:'RemNoteTagActions',version:'0.3.0',busy,bridgeError:lastError});
       if(api&&!authorized(req,token))return respond(res,401,{error:'Unauthorized'},cors);
-      if(path==='/api/actions'&&req.method==='GET')return respond(res,200,{actions:config.rules.filter(r=>r.enabled!==false).map(r=>({id:r.id,label:r.label,triggerTagId:r.triggerTagId,shortcut:r.shortcut})),capabilities:runtime.capabilities},cors);
-      if(path==='/api/status'&&req.method==='GET')return respond(res,200,{...await runtime.state(),capabilities:runtime.capabilities,bridgeError:lastError},cors);
+      if(path==='/api/actions'&&req.method==='GET')return respond(res,200,{actions:config.rules.filter(r=>r.enabled!==false).map(r=>({id:r.id,label:r.label,triggerTagId:r.triggerTagId,shortcut:r.shortcut})),capabilities:await getCapabilities()},cors);
+      if(path==='/api/status'&&req.method==='GET')return respond(res,200,{...await runtime.state(),capabilities:await getCapabilities(),bridgeError:health().bridgeError},cors);
       if(path==='/api/plugin'&&req.method==='POST')return respond(res,200,await runtime.pluginSeen(await body(req)),cors);
       if(path==='/api/request'&&req.method==='POST')return respond(res,202,await runtime.submitRule(await body(req)),cors);
       if(path==='/api/chats'&&req.method==='POST')return respond(res,202,await runtime.chat(await body(req)),cors);
@@ -58,9 +60,8 @@ export function createHandler(runtime,{token,getPort,health=()=>({busy:false,bri
         if(chat[2]==='responses'&&req.method==='POST')return respond(res,200,await runtime.respond(chat[1],await body(req)),cors);
       }
       if(api)return respond(res,404,{error:'Unknown API route'},cors);
-      const files={'/':'index.html','/index.html':'index.html','/manifest.json':'manifest.json','/index.js':'index.js','/header.js':'header.js','/menu.js':'menu.js','/sidebar.js':'sidebar.js','/icon.svg':'icon.svg','/chat.svg':'chat.svg'};
-      if(req.method!=='GET'||!files[path])return respond(res,404,{error:'Not found'});
-      const file=files[path],html=file.endsWith('.html');
+      if(req.method!=='GET'||!Object.hasOwn(pluginFiles,path))return respond(res,404,{error:'Not found'});
+      const file=pluginFiles[path],html=file.endsWith('.html');
       if(html&&req.headers['sec-fetch-dest']!=='iframe')return respond(res,403,{error:'Plugin frame navigation required'});
       let data=await readFile(join(config.artifactsRoot,'plugin',file));
       if(html)data=Buffer.from(data.toString().replace('<!--LOCAL_BOOTSTRAP-->',`<script>globalThis.__RNTA_TOKEN=${JSON.stringify(token)};globalThis.__RNTA_ORIGIN=${JSON.stringify('http://127.0.0.1:'+port)};</script>`));
