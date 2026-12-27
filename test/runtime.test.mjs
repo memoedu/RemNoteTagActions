@@ -30,6 +30,17 @@ test('completed native turn without verified content retains the trigger tag',as
   const f=await fixture();await f.runtime.submitRule({requestId:'req',kbId:'kb',ruleId:'any-rule',remIds:['root']});
   await f.runtime.tick({scan:false});assert.equal(f.writes.length,1);assert.equal((await f.runtime.state()).jobs[0].status,'awaiting-input');
 });
+test('idle probe finds an eligible tag without writes or native delivery and leaves unresolved completed turns dormant',async()=>{
+  const f=await fixture();
+  assert.equal(await f.runtime.probe(),true);
+  assert.equal(f.writes.length,0);assert.equal(f.deliveries.size,0);
+  await f.runtime.submitRule({requestId:'probe',kbId:'kb',ruleId:'any-rule',remIds:['root']});
+  assert.equal(await f.runtime.probe(),true);
+  await f.runtime.tick({scan:false});
+  assert.equal(await f.runtime.probe(),false);assert.equal(f.writes.length,1);
+  f.runtime.handlers['test-handler'].verify=async(runtime,job,options)=>{assert.equal(options.record,false);return {completed:true};};
+  assert.equal(await f.runtime.probe(),true);assert.equal(f.writes.length,1);assert.equal(f.deliveries.size,1);
+});
 test('lost native creation response never creates another Thread on polling or retry',async()=>{
   const f=await fixture();f.setEnqueueThrows(true);
   const job=await f.runtime.chat({requestId:'req',kbId:'kb',text:'Do work'});assert.equal(job.status,'creation-unknown');

@@ -1,7 +1,6 @@
 import {declareIndexPlugin,WidgetLocation} from '@remnote/plugin-sdk';
 import {request} from './api.mjs';
 import {trigger} from './action.mjs';
-let heartbeat;
 declareIndexPlugin(async plugin=>{
   const {actions}=await request('/api/actions');
   await plugin.storage.setSession('tag-actions.rules',actions);
@@ -23,5 +22,5 @@ declareIndexPlugin(async plugin=>{
     for(const action of actions)if(!await plugin.rem.findOne(action.triggerTagId))throw Error('请切回绑定的知识库');
     await request('/api/plugin',{version:'0.3.0',commands,headerRegistered:true,sidebarRegistered:true,kbId:(await plugin.kb.getCurrentKnowledgeBaseData())._id});
   }catch(e){await plugin.storage.setSession('tag-actions.connectionError',e.message);}};
-  await report();heartbeat=setInterval(report,20000);
-},async plugin=>{clearInterval(heartbeat);await plugin.app.unregisterWidget('header',WidgetLocation.PaneHeader);await plugin.app.unregisterWidget('menu',WidgetLocation.Popup);await plugin.app.unregisterWidget('sidebar',WidgetLocation.RightSidebar);});
+  await report();
+},async plugin=>{await plugin.app.unregisterWidget('header',WidgetLocation.PaneHeader);await plugin.app.unregisterWidget('menu',WidgetLocation.Popup);await plugin.app.unregisterWidget('sidebar',WidgetLocation.RightSidebar);});

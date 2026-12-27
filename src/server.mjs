@@ -1,8 +1,9 @@
 import http from 'node:http';
 import {readFile,mkdir,writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {join,dirname,resolve} from 'node:path';
 import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {jsonRead,jsonWrite,id} from './io.mjs';
+import {unfinished} from './runtime.mjs';
 
 export function authorized(request,token) {
   const supplied=request.headers.authorization?.replace(/^Bearer /,'')??'';
@@ -15,19 +16,15 @@ export function imageType(bytes) {
   if(bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP')return 'webp';
   throw Error('支持 PNG、JPEG、WebP 图片');
 }
-export async function serve(runtime,{port=runtime.config.port??43171,startPolling=true,ipv6=true}={}) {
-  const {config}=runtime;await mkdir(config.dataRoot,{recursive:true});
-  const credentialsPath=join(config.dataRoot,'transport.json');
-  let credentials=await jsonRead(credentialsPath,null);
-  if(!credentials){credentials={token:randomBytes(32).toString('hex')};await jsonWrite(credentialsPath,credentials);}
-  const {token}=credentials;let busy=false,lastError=null;
-  async function tick(){if(busy)return;busy=true;try{if(!runtime.isReady)await runtime.ready();await runtime.tick();lastError=null;}catch(e){lastError=e.message;runtime.log('bridge: '+e.message);}finally{busy=false;}}
+export function createHandler(runtime,{token,getPort,health=()=>({busy:false,bridgeError:null})}) {
+  const {config}=runtime;
   const respond=(res,status,value,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});res.end(status===204?undefined:JSON.stringify(value));};
   async function body(req) {
     if(!req.headers['content-type']?.startsWith('application/json'))throw Error('JSON body required');
     let size=0;const parts=[];for await(const chunk of req){size+=chunk.length;if(size>12*1024*1024)throw Error('Request too large');parts.push(chunk);}return JSON.parse(Buffer.concat(parts).toString('utf8'));
   }
   const handler=async(req,res)=>{
+    const port=getPort(),{busy,bridgeError:lastError}=health();
     const origin=req.headers.origin,allowedOrigins=['null','http://localhost:'+port,'http://127.0.0.1:'+port,'http://[::1]:'+port];
     const cors=allowedOrigins.includes(origin)?{'Access-Control-Allow-Origin':origin,'Vary':'Origin'}:{};
     try {
@@ -74,10 +71,27 @@ export async function serve(runtime,{port=runtime.config.port??43171,startPollin
       res.writeHead(200,headers);res.end(data);
     }catch(e){respond(res,e.code==='ENOENT'?404:400,{error:e.message},cors);}
   };
-  const server=http.createServer(handler);await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});port=server.address().port;
+  return handler;
+}
+export async function serve(runtime,{port=runtime.config.port??43171,startPolling=true,ipv6=true}={}) {
+  const {config}=runtime;await mkdir(config.dataRoot,{recursive:true});
+  const credentialsPath=join(config.dataRoot,'transport.json');
+  let credentials=await jsonRead(credentialsPath,null);
+  if(!credentials){credentials={token:randomBytes(32).toString('hex')};await jsonWrite(credentialsPath,credentials);}
+  const {token}=credentials,sharedOrigin=process.env.REMNOTE_SHARED_ORIGIN;
+  const discovery=sharedOrigin?process.env.REMNOTE_SHARED_DISCOVERY:join(config.dataRoot,'service.json');
+  if(sharedOrigin&&(!/^http:\/\/localhost:[1-9]\d{0,4}$/.test(sharedOrigin)||Number(new URL(sharedOrigin).port)!==port||
+    process.env.REMNOTE_SHARED_TOKEN!==token||!discovery||resolve(dirname(discovery))!==resolve(config.dataRoot)))throw Error('Shared plugin identity mismatch');
+  let busy=false,lastError=null,active=0,closing=false;
+  async function tick(){if(busy||closing)return;busy=true;try{if(!runtime.isReady)await runtime.ready();await runtime.tick();lastError=null;}catch(e){lastError=e.message;runtime.log('bridge: '+e.message);}finally{busy=false;}}
+  const handler=createHandler(runtime,{token,getPort:()=>port,health:()=>({busy,bridgeError:lastError})});
+  const handle=async(req,res)=>{active++;try{await handler(req,res);}finally{active--;}};
+  const server=http.createServer(handle);await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(sharedOrigin?0:port,'127.0.0.1',resolve);});if(!sharedOrigin)port=server.address().port;
   let server6;
-  if(ipv6){server6=http.createServer(handler);try{await new Promise((resolve,reject)=>{server6.once('error',reject);server6.listen(port,'::1',resolve);});}catch(e){server.close();throw e;}}
+  if(ipv6&&!sharedOrigin){server6=http.createServer(handle);try{await new Promise((resolve,reject)=>{server6.once('error',reject);server6.listen(port,'::1',resolve);});}catch(e){server.close();throw e;}}
   const timer=startPolling?setInterval(()=>void tick(),config.pollMs):null;if(startPolling)void tick();
-  await jsonWrite(join(config.dataRoot,'service.json'),{pid:process.pid,port,startedAt:new Date().toISOString(),version:'0.3.0'});
-  return {server,close:async()=>{clearInterval(timer);await Promise.all([server,server6].filter(Boolean).map(s=>new Promise(r=>s.close(r))));}};
+  await jsonWrite(discovery,{pid:process.pid,port,startedAt:new Date().toISOString(),version:'0.3.0',...(sharedOrigin?{backendEndpoint:`http://127.0.0.1:${server.address().port}`}:{})});
+  const close=async()=>{closing=true;clearInterval(timer);await Promise.all([server,server6].filter(Boolean).map(s=>new Promise(r=>s.close(r))));};
+  const hasLiveSession=()=>[...(runtime.native.sessions?.values()??[])].some(entry=>entry.session.alive);
+  return {server,close,async stopIdle(){if(active||busy||hasLiveSession()||unfinished(await runtime.state())||active||busy||hasLiveSession())return false;await close();return true;}};
 }

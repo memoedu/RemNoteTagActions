@@ -12,7 +12,13 @@ try {
     if(['serve','scan'].includes(args[0]))release=await acquireLease(config.dataRoot);
     if(args[0]==='serve') {
       const service=await serve(runtime);console.log('RemNote Tag Actions ready on loopback port '+service.server.address().port);
-      for(const sig of ['SIGINT','SIGTERM'])process.on(sig,async()=>{await service.close();await runtime.close();await release?.();release=null;process.exit(0);});
+      const finish=async()=>{await runtime.close();await release?.();release=null;process.exit(0);};
+      for(const sig of ['SIGINT','SIGTERM'])process.on(sig,async()=>{await service.close();await finish();});
+      if(process.env.REMNOTE_SHARED_ORIGIN){
+        const stopWhenIdle=async()=>{if(await service.stopIdle())await finish();else setTimeout(stopWhenIdle,1000);};
+        process.on('message',async message=>{if(message?.type==='shutdown'){if(await service.stopIdle())await finish();else process.send?.({type:'busy'});}});
+        process.on('disconnect',()=>void stopWhenIdle());
+      }
       await new Promise(()=>{});
     }else {
       console.log(JSON.stringify({ready:await runtime.ready()}));

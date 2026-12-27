@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "mcpUrl": "http://127.0.0.1:19782/mcp/remnote",
+  "mcpUrl": "http://127.0.0.1:43101/mcp",
   "dataRoot": "D:/AppData/RemNoteTagActions",
   "artifactsRoot": "D:/Artifacts/RemNoteTagActions",
   "workspace": "D:/Workspaces/新建文件夹",

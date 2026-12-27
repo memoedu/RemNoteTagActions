@@ -6,6 +6,11 @@ import {generation} from './generation.mjs';
 import {jsonRead,jsonWrite,digest,id} from './io.mjs';
 
 const now=()=>new Date().toISOString();
+export function unfinished(state) {
+  return state.jobs.some(job=>['preparing','creating','queued','running','stopping','awaiting-approval'].includes(job.status));
+}
+const acceptedFirst=(snapshot,request)=>(snapshot.turns??[]).find(turn=>(turn.items??[]).some(item=>inputFromNative(item)!==null&&promptIdentity(inputFromNative(item))===promptIdentity(request.prompt)));
+const acceptedAttempt=(snapshot,attempt)=>(snapshot.turns??[]).filter(turn=>!attempt.baselineTurns.includes(turn.id)).some(turn=>(turn.items??[]).some(item=>!item.output?.truncated&&inputFromNative(item)!==null&&digest(promptIdentity(inputFromNative(item)))===attempt.promptHash));
 export class Runtime {
   constructor(config,{mcp,native,handlers={generation},log=console.log}={}) {
     Object.assign(this,{config,mcp,native:native??new NativeThreads(config),handlers,log});
@@ -79,6 +84,45 @@ export class Runtime {
       if(job.remId===note.remId||await this.hasAncestor(note,new Set([job.remId]))||await this.hasAncestor(await this.mcp.read(job.remId),new Set([note.remId])))return job;
     }
     return null;
+  }
+  async *tagCandidates(state,rule) {
+    for(const node of await this.mcp.tagged(rule.triggerTagId)) {
+      const prior=[...state.jobs].reverse().find(job=>job.ruleId===rule.id&&job.remId===node.remId);
+      if(prior&&prior.status!=='completed')continue;
+      if(await this.overlapping(state,await this.mcp.read(node.remId)))continue;
+      yield node;
+    }
+  }
+  async probe() {
+    const state=await this.state();
+    if(unfinished(state))return true;
+    await this.checkTags();
+    for(const rule of this.config.rules.filter(rule=>rule.enabled!==false)) {
+      for await(const node of this.tagCandidates(state,rule))return true;
+    }
+    // A paused rule can be completed or resumed from its original native Thread.
+    for(const job of state.jobs.filter(job=>job.threadId)) {
+      const attempts=Object.values(state.attempts).filter(attempt=>attempt.jobId===job.id&&['unknown','sending'].includes(attempt.status)&&attempt.kind!=='fork');
+      const initialUncertain=['starting','acceptance-unknown'].includes(job.status);
+      const paused=['awaiting-input','needs-attention','stopped'].includes(job.status);
+      if(!attempts.length&&!initialUncertain&&!paused)continue;
+      let snapshot;
+      try{snapshot=await this.native.read(job.threadId);}catch{continue;}
+      const turn=snapshot.turns?.[0];
+      if(initialUncertain){
+        const request=await jsonRead(join(this.config.dataRoot,'jobs',job.id,'request.json'));
+        if(acceptedFirst(snapshot,request))return true;
+        continue;
+      }
+      if(attempts.some(attempt=>acceptedAttempt(snapshot,attempt)))return true;
+      if(!paused)continue;
+      if(turn&&(turn.id!==job.latestTurn?.id||turn.status!==job.latestTurn?.status))return true;
+      if(job.kind==='rule'&&turn?.status==='completed') {
+        const handler=this.handlers[this.rule(job.ruleId).handler];
+        try{if((await handler.verify(this,job,{record:false})).completed)return true;}catch{/* Remains pending until readback is valid. */}
+      }
+    }
+    return false;
   }
   async attachmentPaths(attachmentIds=[]) {
     if(!Array.isArray(attachmentIds)||attachmentIds.length>8)throw Error('每次最多 8 张图片');
@@ -157,23 +201,24 @@ export class Runtime {
       for(const job of s.jobs) {
         try {
           // A missing creation response is held. No queue, fallback or native replay.
-          if(!job.threadId&&['creating','queued'].includes(job.status)){job.status='creation-unknown';job.error='创建结果未确认；未自动重建对话';}
+            if(!job.threadId&&['creating','queued'].includes(job.status)){job.status='creation-unknown';job.error='创建结果未确认；未自动重建对话';}
+            if(!job.threadId&&job.status==='preparing'){job.status='needs-attention';job.error='准备阶段中断；未自动重建对话';}
           if(!job.threadId)continue;
           if(job.forkedFrom&&!job.visible&&job.status!=='running')continue;
           if(!job.visible){try{const t=await this.native.visible(job.threadId);job.visible=true;job.title=t.name??job.title;delete job.visibilityPending;}
             catch(e){if(!job.forkedFrom)throw e;job.visibilityPending=true;if(job.status!=='running'){job.status='forked';delete job.error;continue;}}}
-          if(['completed','ready'].includes(job.status)&&!Object.values(s.attempts).some(a=>a.jobId===job.id&&a.status==='unknown'))continue;
+            if(['completed','ready'].includes(job.status)&&!Object.values(s.attempts).some(a=>a.jobId===job.id&&['unknown','sending'].includes(a.status)))continue;
           const snapshot=await this.native.read(job.threadId),turn=snapshot.turns?.[0];
           if(snapshot.thread.name)job.title=snapshot.thread.name;
           job.nativeStatus=snapshot.thread.status;job.latestTurn=turn?{id:turn.id,status:turn.status}:null;
           if(['starting','acceptance-unknown'].includes(job.status)) {
             const request=await jsonRead(join(this.config.dataRoot,'jobs',job.id,'request.json'));
-            const accepted=(snapshot.turns??[]).find(t=>(t.items??[]).some(i=>inputFromNative(i)!==null&&promptIdentity(inputFromNative(i))===promptIdentity(request.prompt)));
+              const accepted=acceptedFirst(snapshot,request);
             if(!accepted){job.error='首次发送结果未确认；未自动重发';continue;}
             job.turnId=accepted.id;job.status='running';delete job.error;
           }
           for(const a of Object.values(s.attempts).filter(a=>a.jobId===job.id&&['unknown','sending'].includes(a.status)&&a.kind!=='fork')) {
-            const found=(snapshot.turns??[]).filter(t=>!a.baselineTurns.includes(t.id)).some(t=>(t.items??[]).some(i=>!i.output?.truncated&&inputFromNative(i)!==null&&digest(promptIdentity(inputFromNative(i)))===a.promptHash));
+              const found=acceptedAttempt(snapshot,a);
             if(found){a.status='accepted';delete a.error;}
           }
           if(turn?.status==='inProgress'){job.status=snapshot.pendingRequests?.length?'awaiting-approval':'running';delete job.error;continue;}
@@ -194,11 +239,7 @@ export class Runtime {
         await this.save(s);
       }
       if(scan)for(const rule of this.config.rules.filter(r=>r.enabled!==false)) {
-        const matches=await this.mcp.tagged(rule.triggerTagId);
-        for(const n of matches) {
-          const prior=[...s.jobs].reverse().find(j=>j.ruleId===rule.id&&j.remId===n.remId);
-          if(prior&&prior.status!=='completed')continue;
-          if(await this.overlapping(s,await this.mcp.read(n.remId)))continue;
+        for await(const n of this.tagCandidates(s,rule)) {
           // Completed jobs may run again only when a user tags the node anew.
           await this.createJob(s,{kind:'rule',ruleId:rule.id,remId:n.remId,title:n.title,source:'tag'},j=>this.handlers[rule.handler].prepare(this,j));
         }
