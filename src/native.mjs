@@ -22,6 +22,7 @@ export class NativeThreads {
       const {config}=await s.request('config/read',{includeLayers:false}),permissions=this.config.nativePermissions;
       if(permissions&&(config.approval_policy!==permissions.approvalPolicy||config.sandbox_mode!==permissions.sandbox))throw Error('原生会话未使用配置的完整访问策略');
       for(const [server,mode] of Object.entries(permissions?.mcpServers??{}))if(config.mcp_servers?.[server]?.default_tools_approval_mode!==mode)throw Error('MCP 权限未生效：'+server);
+      if(this.config.mcpUrl&&permissions?.mcpServers?.remnote&&config.mcp_servers?.remnote?.url!==this.config.mcpUrl)throw Error('原生会话 RemNote MCP 地址未生效');
     });
     return {visible:true,followup:true,fork:true,recover:true,images:'native',stop:true,origin:'independent-workflow'};
   }

@@ -12,6 +12,7 @@ export function sessionOverrides(config) {
     if(!/^[A-Za-z0-9_-]+$/.test(server))throw Error('Unsupported MCP server configuration key');
     values.push(`mcp_servers.${server}.default_tools_approval_mode=${JSON.stringify(mode)}`);
   }
+  if(config.mcpUrl&&p.mcpServers?.remnote)values.push(`mcp_servers.remnote.url=${JSON.stringify(config.mcpUrl)}`);
   return values;
 }
 
