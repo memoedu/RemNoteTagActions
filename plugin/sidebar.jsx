@@ -32,6 +32,7 @@ function Sidebar() {
     if(pendingRef.current?.requestId!==p.requestId)return;
     pendingRef.current=null;setPending(null);await plugin.storage.setLocal('tag-actions.pending',null);
     if(p.kind==='fork'){if(jobId)await choose(jobId);setError('');return;}
+    if(p.context?.intent==='move')setContext(null);
     await plugin.storage.setLocal(draftKey(p.jobId),{text:'',files:[]});setText('');setFiles([]);
     if(jobId){setSelected(jobId);selectedRef.current=jobId;await plugin.storage.setLocal('tag-actions.selected',jobId);}
     setError('');
@@ -76,6 +77,11 @@ function Sidebar() {
     if(busy||running)return;setBusy(true);setError('');
     try {
       const kbId=(await plugin.kb.getCurrentKnowledgeBaseData())._id;
+      if(!pendingRef.current&&context?.intent==='move'&&
+         (context.kbId!==kbId||!(Math.abs(Date.now()-context.capturedAt)<60000))){
+        setError('移动选区已过期或知识库已切换。请重新选择节点，草稿已保留。');
+        return;
+      }
       const p=pendingRef.current??{requestId:crypto.randomUUID(),jobId:selected,text,files,kbId,context:context&&Date.now()-context.capturedAt<60000?context:null};
       pendingRef.current=p;setPending(p);await plugin.storage.setLocal('tag-actions.pending',p);
       const result=await request(p.jobId?'/api/chats/'+p.jobId+'/messages':'/api/chats',{...p,attachmentIds:p.files.map(f=>f.id)});
@@ -130,7 +136,9 @@ function Sidebar() {
       {running&&<div className="working"><TypingIndicator/><span>{nativeRequests.length?'等待你的答复':'正在执行'}</span>{caps.stop&&<button disabled={busy} onClick={stop} aria-label="停止执行">{busy?'正在停止…':'停止'}</button>}</div>}<div ref={end}/>
     </div>
     {files.length>0&&<div className="attachments">{files.map(f=><span key={f.id}>{f.name}<button disabled={!!pending||busy} aria-label={'移除 '+f.name} onClick={()=>setFiles(files.filter(x=>x.id!==f.id))}>×</button></span>)}</div>}
-    {context?.remIds?.length>0&&<div className="selection-context">已附 {context.remIds.length} 个节点上下文<button onClick={()=>setContext(null)}>移除</button></div>}
+    {context?.remIds?.length>0&&<div className="selection-context">{context.intent==='move'
+      ? `已选 ${context.remIds.length} 个节点 · 请输入“移动到”及目标`
+      : `已附 ${context.remIds.length} 个节点上下文`}<button onClick={()=>setContext(null)}>移除</button></div>}
     <div className="chat-input-area"><textarea className="chat-input" rows={3} value={text} disabled={!ready||!!pending} onChange={e=>setText(e.target.value)} onCompositionStart={()=>{composing.current=true;}} onCompositionEnd={()=>{composing.current=false;}} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!composing.current&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();if(canSend)void send();}}} onPaste={e=>{const imgs=[...e.clipboardData.files].filter(f=>f.type.startsWith('image/'));if(imgs.length){e.preventDefault();void upload(imgs);}}} placeholder="输入指令… Shift+Enter 换行" aria-label="对 RemNote 的指令"/><div className="composer-buttons"><button className="image-button" aria-label="附加图片" title="附加本地图片" disabled={busy||!!pending||!caps.images} onClick={()=>fileInput.current?.click()}>＋图</button><button className="chat-send-btn" disabled={!canSend} title={pending?'恢复同一请求':'发送'} aria-label={pending?'恢复同一请求':'发送'} onClick={send}><SendIcon/></button></div><input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden ref={fileInput} onChange={e=>void upload([...e.target.files])}/></div>
   </div></>;
 }

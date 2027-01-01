@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {Runtime} from '../src/runtime.mjs';
 import {verifyGeneration} from '../src/generation.mjs';
 import {messagesFromNative} from '../src/native.mjs';
@@ -11,13 +12,23 @@ import {NativeRpcError} from '../src/wakewire.mjs';
 import {sharedPluginBinding} from '../src/shared-host.mjs';
 
 async function fixture() {
-  const root=await mkdtemp('D:/Artifacts/RemNoteTagActions/test-');await mkdir(join(root,'plugin'));await writeFile(join(root,'plugin/index.html'),'<!--LOCAL_BOOTSTRAP-->');
+  const root=await mkdtemp(join(tmpdir(),'remnote-tag-actions-test-'));await mkdir(join(root,'plugin'));await writeFile(join(root,'plugin/index.html'),'<!--LOCAL_BOOTSTRAP-->');
   const notes={start:{remId:'start',title:'Start'},end:{remId:'end',title:'End'},root:{remId:'root',title:'Root',tags:[],ancestors:[]},child:{remId:'child',title:'Child',tags:[],ancestors:[{remId:'root'}]}};
   const writes=[],deliveries=new Map(),sends=[];let enqueueThrows=false,sendThrows=false;
   const config={dataRoot:join(root,'data'),artifactsRoot:root,rules:[{id:'any-rule',handler:'test-handler',triggerTagId:'start',triggerTagName:'Start',completedTagId:'end',completedTagName:'End'}],pollMs:60000};
   const runtime=new Runtime(config,{log:()=>{},handlers:{'test-handler':{prepare:async()=> 'Read the original node',verify:async()=>({completed:false})}},mcp:{read:async id=>structuredClone(notes[id]),call:async(name,args)=>{writes.push(args);notes[args.remId].tags=[{tagRemId:args.addTagRemIds[0]}];},tagged:async()=>[notes.root]},native:{check:async()=>({visible:true}),create:async()=>{deliveries.set(deliveries.size,{threadId:'native'});if(enqueueThrows)throw new NativeRpcError('creation uncertain',{uncertain:true});return {threadId:'native'};},visible:async()=>({title:'Native title'}),read:async()=>({thread:{id:'native',status:{type:'idle'}},turns:[{id:'turn-1',status:'completed',items:[]}]}),send:async(...args)=>{sends.push(args);assert.equal((await runtime.state()).jobs[0].threadId,'native');if(sendThrows)throw new NativeRpcError('unknown result',{uncertain:true});return {threadId:'native',turnId:'turn-1'};},close:async()=>{}}});
   return {runtime,root,notes,writes,deliveries,sends,setEnqueueThrows:v=>enqueueThrows=v,setSendThrows:v=>sendThrows=v};
 }
+test('moving from an existing sidebar conversation uses the fresh selection exactly once',async()=>{
+  const f=await fixture();
+  f.runtime.config.moveNotes=true;
+  const job=await f.runtime.chat({requestId:'initial',kbId:'kb',text:'Start',context:null});
+  const context={capturedAt:Date.now(),intent:'move',kbId:'kb',remIds:['chosen']};
+  await f.runtime.followup(job.id,{requestId:'move',kbId:'kb',text:'移动到目标文档',context});
+  assert.match(f.sends.at(-1)[1],/当前选中的节点：chosen/);
+  await f.runtime.followup(job.id,{requestId:'other',kbId:'kb',text:'Continue'});
+  assert.doesNotMatch(f.sends.at(-1)[1],/当前选中的节点：chosen/);
+});
 test('concurrent duplicate selection uses one job and collapses child selections',async()=>{
   const f=await fixture(),request={requestId:'req',kbId:'kb',ruleId:'any-rule',remIds:['root','child']};
   const [a,b]=await Promise.all([f.runtime.submitRule(request),f.runtime.submitRule(request)]);

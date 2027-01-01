@@ -9,6 +9,7 @@
   "codexPath": "REPLACE_WITH_WAKEWIRE_ALLOWED_ABSOLUTE_CODEX_PATH",
   "nativePermissions": {"approvalPolicy":"never","sandbox":"danger-full-access","mcpServers":{"remnote":"approve"}},
   "maxNodes": 500,
+  "moveNotes": false,
   "pollMs": 15000,
   "trashRemId": "REPLACE_WITH_ROOT_TRASH_REM",
   "rules": [{

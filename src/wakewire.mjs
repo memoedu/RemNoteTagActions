@@ -45,7 +45,7 @@ export class WakeWireSession {
       socket.on('message',raw=>this.receive(raw));
       socket.on('error',()=>this.fail('WakeWire session connection lost'));
       socket.on('close',()=>this.fail('WakeWire session closed; native mutations were not replayed'));
-      await this.request('initialize',{clientInfo:{name:'remnote_tag_actions',title:'RemNote Tag Actions',version:'0.3.0'},capabilities:{experimentalApi:true}});
+      await this.request('initialize',{clientInfo:{name:'remnote_tag_actions',title:'RemNote Tag Actions',version:'0.5.0'},capabilities:{experimentalApi:true}});
       this.notify('initialized',{});
       return this;
     }catch(e){await this.close();throw e;}

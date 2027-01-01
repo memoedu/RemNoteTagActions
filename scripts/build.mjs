@@ -2,7 +2,10 @@ import {mkdir,readFile,copyFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {build} from 'esbuild';
 import {loadConfig} from '../src/config.mjs';
-const config=await loadConfig(),output=join(config.artifactsRoot,'plugin');
+const config=process.env.RNTA_ARTIFACTS_ROOT
+  ? {artifactsRoot:process.env.RNTA_ARTIFACTS_ROOT}
+  : await loadConfig();
+const output=join(config.artifactsRoot,'plugin');
 await mkdir(output,{recursive:true});
 for(const name of ['index','header','menu','sidebar'])await build({entryPoints:[`plugin/${name}.jsx`],outfile:join(output,`${name}.js`),bundle:true,minify:true,format:'iife',platform:'browser',target:'es2020',loader:{'.css':'text'},define:{'process.env.NODE_ENV':'"production"'}});
 for(const name of ['manifest.json','index.html','icon.svg','chat.svg'])await copyFile(`plugin/${name}`,join(output,name));
