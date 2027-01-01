@@ -4,6 +4,7 @@ import {join,dirname,resolve} from 'node:path';
 import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {jsonRead,jsonWrite,id} from './io.mjs';
 import {unfinished} from './runtime.mjs';
+import {makeMoves,moveRequest} from './move-bridge.mjs';
 
 export const pluginFiles={'/':'index.html','/index.html':'index.html','/manifest.json':'manifest.json','/index.js':'index.js','/header.js':'header.js','/menu.js':'menu.js','/sidebar.js':'sidebar.js','/icon.svg':'icon.svg','/chat.svg':'chat.svg'};
 
@@ -18,7 +19,8 @@ export function imageType(bytes) {
   if(bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP')return 'webp';
   throw Error('支持 PNG、JPEG、WebP 图片');
 }
-export function createHandler(runtime,{token,getPort,health=()=>({busy:false,bridgeError:null}),getCapabilities=()=>runtime.capabilities}) {
+export function createHandler(runtime,{token,getPort,health=()=>({busy:false,bridgeError:null}),getCapabilities=()=>runtime.capabilities,moves}) {
+  const moveOwner=runtime;
   const {config}=runtime;
   const respond=(res,status,value,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});res.end(status===204?undefined:JSON.stringify(value));};
   async function body(req) {
@@ -35,9 +37,17 @@ export function createHandler(runtime,{token,getPort,health=()=>({busy:false,bri
       const url=new URL(req.url,'http://localhost'),path=url.pathname,api=path.startsWith('/api/');
       if(api&&origin&&!allowedOrigins.includes(origin))return respond(res,403,{error:'Origin rejected'});
       if(api&&req.method==='OPTIONS')return respond(res,204,null,{...cors,'Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type'});
-      if(path==='/health')return respond(res,200,{app:'RemNoteTagActions',version:'0.3.0',busy,bridgeError:lastError});
+      if(path==='/health')return respond(res,200,{app:'RemNoteTagActions',version:'0.5.0',busy,bridgeError:lastError});
       if(api&&!authorized(req,token))return respond(res,401,{error:'Unauthorized'},cors);
-      if(path==='/api/actions'&&req.method==='GET')return respond(res,200,{actions:config.rules.filter(r=>r.enabled!==false).map(r=>({id:r.id,label:r.label,triggerTagId:r.triggerTagId,shortcut:r.shortcut})),capabilities:await getCapabilities()},cors);
+      if(moves&&path.startsWith('/api/move/')&&req.method==='POST'){
+        const controller=new AbortController();
+        res.once('close',()=>controller.abort());
+        const data=await body(req);
+        const result=await moveRequest(moves,moveOwner,req,path.slice('/api/move/'.length),data,controller.signal);
+        if(!res.destroyed)respond(res,200,result,cors);
+        return;
+      }
+      if(path==='/api/actions'&&req.method==='GET')return respond(res,200,{actions:config.rules.filter(r=>r.enabled!==false).map(r=>({id:r.id,label:r.label,triggerTagId:r.triggerTagId,shortcut:r.shortcut})),capabilities:await getCapabilities(),moveNotes:!!moves},cors);
       if(path==='/api/status'&&req.method==='GET')return respond(res,200,{...await runtime.state(),capabilities:await getCapabilities(),bridgeError:health().bridgeError},cors);
       if(path==='/api/plugin'&&req.method==='POST')return respond(res,200,await runtime.pluginSeen(await body(req)),cors);
       if(path==='/api/request'&&req.method==='POST')return respond(res,202,await runtime.submitRule(await body(req)),cors);
@@ -64,6 +74,15 @@ export function createHandler(runtime,{token,getPort,health=()=>({busy:false,bri
       const file=pluginFiles[path],html=file.endsWith('.html');
       if(html&&req.headers['sec-fetch-dest']!=='iframe')return respond(res,403,{error:'Plugin frame navigation required'});
       let data=await readFile(join(config.artifactsRoot,'plugin',file));
+      if(moves&&file==='manifest.json'){
+        // Read-only installations keep the original scope. The desktop host
+        // presents the updated permission to the user on plugin registration.
+        const manifest=JSON.parse(data.toString());
+        const scope=manifest.requiredScopes.find(s=>s.type==='All');
+        if(scope?.level!=='Read')throw Error('Unexpected plugin permission baseline');
+        scope.level='ReadCreateModify';
+        data=Buffer.from(JSON.stringify(manifest));
+      }
       if(html)data=Buffer.from(data.toString().replace('<!--LOCAL_BOOTSTRAP-->',`<script>globalThis.__RNTA_TOKEN=${JSON.stringify(token)};globalThis.__RNTA_ORIGIN=${JSON.stringify('http://127.0.0.1:'+port)};</script>`));
       const type=html?'text/html':file.endsWith('.js')?'application/javascript':file.endsWith('.svg')?'image/svg+xml':'application/json';
       const headers={'Content-Type':type+'; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
@@ -85,14 +104,15 @@ export async function serve(runtime,{port=runtime.config.port??43171,startPollin
     process.env.REMNOTE_SHARED_TOKEN!==token||!discovery||resolve(dirname(discovery))!==resolve(config.dataRoot)))throw Error('Shared plugin identity mismatch');
   let busy=false,lastError=null,active=0,closing=false;
   async function tick(){if(busy||closing)return;busy=true;try{if(!runtime.isReady)await runtime.ready();await runtime.tick();lastError=null;}catch(e){lastError=e.message;runtime.log('bridge: '+e.message);}finally{busy=false;}}
-  const handler=createHandler(runtime,{token,getPort:()=>port,health:()=>({busy,bridgeError:lastError})});
+  const moves=config.moveNotes===true&&!sharedOrigin?await makeMoves(config):undefined;
+  const handler=createHandler(runtime,{token,getPort:()=>port,health:()=>({busy,bridgeError:lastError}),moves});
   const handle=async(req,res)=>{active++;try{await handler(req,res);}finally{active--;}};
   const server=http.createServer(handle);await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(sharedOrigin?0:port,'127.0.0.1',resolve);});if(!sharedOrigin)port=server.address().port;
   let server6;
   if(ipv6&&!sharedOrigin){server6=http.createServer(handle);try{await new Promise((resolve,reject)=>{server6.once('error',reject);server6.listen(port,'::1',resolve);});}catch(e){server.close();throw e;}}
   const timer=startPolling?setInterval(()=>void tick(),config.pollMs):null;if(startPolling)void tick();
-  await jsonWrite(discovery,{pid:process.pid,port,startedAt:new Date().toISOString(),version:'0.3.0',...(sharedOrigin?{backendEndpoint:`http://127.0.0.1:${server.address().port}`}:{})});
-  const close=async()=>{closing=true;clearInterval(timer);await Promise.all([server,server6].filter(Boolean).map(s=>new Promise(r=>s.close(r))));};
+  await jsonWrite(discovery,{pid:process.pid,port,startedAt:new Date().toISOString(),version:'0.5.0',...(sharedOrigin?{backendEndpoint:`http://127.0.0.1:${server.address().port}`}:{})});
+  const close=async()=>{closing=true;clearInterval(timer);moves?.close();await Promise.all([server,server6].filter(Boolean).map(s=>new Promise(r=>s.close(r))));};
   const hasLiveSession=()=>[...(runtime.native.sessions?.values()??[])].some(entry=>entry.session.alive);
   return {server,close,async stopIdle(){if(active||busy||hasLiveSession()||unfinished(await runtime.state())||active||busy||hasLiveSession())return false;await close();return true;}};
 }

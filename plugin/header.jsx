@@ -3,6 +3,7 @@ import {renderWidget,usePlugin} from '@remnote/plugin-sdk';
 import {request} from './api.mjs';
 import {trigger} from './action.mjs';
 import {captureTarget} from './selection.mjs';
+import {startMoveWorker} from './move-worker.mjs';
 import tokens from '../theme.css';
 import css from './style.css';
 
@@ -14,7 +15,15 @@ export function ActionIcon({state}) {
 }
 function Header() {
   const plugin=usePlugin(),[actions,setActions]=useState([]),[context,setContext]=useState(null),[state,setState]=useState('default'),[message,setMessage]=useState('');
-  useEffect(()=>{let active=true;Promise.all([request('/api/actions'),plugin.widget.getWidgetContext()]).then(([r,c])=>{if(active){setActions(r.actions);setContext(c);}}).catch(e=>{setState('error');setMessage(e.message);});return()=>{active=false;};},[]);
+  useEffect(()=>{
+    let active=true,stopMoves;
+    Promise.all([request('/api/actions'),plugin.widget.getWidgetContext()]).then(([r,c])=>{
+      if(!active)return;
+      setActions(r.actions);setContext(c);
+      if(r.moveNotes)stopMoves=startMoveWorker(plugin,'header');
+    }).catch(e=>{setState('error');setMessage(e.message);});
+    return()=>{active=false;stopMoves?.();};
+  },[]);
   const action=actions[0];
   async function openMenu(){try{const capture=await captureTarget(plugin,context?.paneId);await plugin.widget.openPopup('menu',{capture},false);}catch(error){setState('error');setMessage(error.message);await plugin.app.toast(error.message);}}
   async function run(){

@@ -2,15 +2,24 @@
 import {build} from 'esbuild';
 import {chromium,expect} from '@playwright/test';
 import {createServer} from 'node:http';
-import {mkdir,writeFile} from 'node:fs/promises';
+import {mkdtemp,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
+import {digest} from '../src/io.mjs';
 
-const output='D:/Artifacts/RemNoteTagActions/browser-test';await mkdir(output,{recursive:true});
+const output=await mkdtemp(join(tmpdir(),'remnote-tag-actions-browser-'));
 const stub=`import React from 'react';import ReactDOM from 'react-dom';
 const storage={getLocal:async k=>JSON.parse(localStorage.getItem(k)??'null'),setLocal:async(k,v)=>localStorage.setItem(k,JSON.stringify(v)),getSession:async k=>JSON.parse(sessionStorage.getItem(k)??'null'),setSession:async(k,v)=>sessionStorage.setItem(k,JSON.stringify(v))};
 const plugin={storage,kb:{getCurrentKnowledgeBaseData:async()=>({_id:'fixture-kb'})},widget:{getWidgetContext:async()=>({paneId:'pane',contextData:{}}),openPopup:async()=>{}},editor:{getSelection:async()=>({remIds:['fixture-rem']}),getFocusedEditorText:async()=> 'Selected'},focus:{getFocusedRem:async()=>({_id:'fixture-rem'})},window:{getFocusedPaneId:async()=> 'pane',openWidgetInRightSidebar:async(...args)=>{window.sidebarOpened=args;}},rem:{findOne:async()=>({_id:'fixture-tag'})},app:{toast:async()=>{},registerWidget:async(...args)=>{window.registeredWidgets.push(args);},unregisterWidget:async()=>{},registerCommand:async c=>{window.registeredCommands.push(c);}}};
 window.registeredWidgets=[];window.registeredCommands=[];
+plugin.window.getOpenPaneRemIds=async()=>['pane-rem'];
+const tree={'fixture-rem':['parent',['leaf']],leaf:['fixture-rem',[]],parent:[null,['fixture-rem']],dest:[null,[]]};
+plugin.rem.findMany=async ids=>ids.map(key=>({_id:key,parent:tree[key][0],children:tree[key][1],
+  getCards:async()=>key==='leaf'?[{_id:'card',remId:key,type:'forward',repetitionHistory:[]}]:[]}));
+plugin.rem.moveRems=async()=>{window.moved=true;};
+if(location.search.includes('selected'))plugin.widget.getWidgetContext=async()=>({contextData:{
+  capture:{remIds:['fixture-rem'],intent:'move',kbId:'fixture-kb',capturedAt:Date.now()}}});
 export const usePlugin=()=>plugin;
 export const renderWidget=C=>ReactDOM.render(React.createElement(C),document.getElementById('root'));
 export const WidgetLocation={RightSidebar:'RightSidebar',PaneHeader:'PaneHeader',Popup:'Popup'};
@@ -27,13 +36,26 @@ try {
   const context=await browser.newContext({viewport:{width:360,height:720}}),page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
   const state={jobs:[],attempts:{},capabilities:{visible:true,followup:true,fork:true,recover:true,images:'native',stop:true}};
   let active=false,approval=null;
-  const calls=[];let failFirst=true;
+  const calls=[];let failFirst=true,previewSent=false,previewResult,permits=0,headerReady=false;
   await page.route('http://127.0.0.1:43171/**',async route=>{
     const r=route.request(),path=new URL(r.url()).pathname,data=r.postDataJSON();
     if(r.method()==='OPTIONS')return route.fulfill({status:204,headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Allow-Headers':'Authorization,Content-Type'}});
     let result;
     if(path==='/api/status')result=state;
-    else if(path==='/api/actions')result={actions:[{id:'generate',label:'按要求生成',triggerTagId:'fixture-tag',shortcut:'ctrl+shift+g'}],capabilities:state.capabilities};
+    else if(path==='/api/actions')result={actions:[{id:'generate',label:'按要求生成',triggerTagId:'fixture-tag',shortcut:'ctrl+shift+g'}],capabilities:state.capabilities,moveNotes:true};
+    else if(path==='/api/move/poll'){
+      if(data.role==='header'){
+        headerReady=true;
+        return route.fulfill({json:{job:null,idleMs:6000},headers:{'Access-Control-Allow-Origin':'*'}});
+      }
+      if(previewSent)return route.abort('failed');
+      previewSent=true;
+      result={job:{...data,op:'preview',jobId:'preview',expiresAt:Date.now()+30000,
+        plan:{ids:['fixture-rem'],target:'dest',position:'bottom',nodes:[['fixture-rem',null],['leaf','fixture-rem']],
+          targetChildren:digest([]),content:'a'.repeat(64)}}};
+    }
+    else if(path==='/api/move/permit'){permits++;result={ok:false};}
+    else if(path==='/api/move/result'){previewResult=data.result;result={ok:true};}
     else if(path==='/api/plugin')result={ok:true};
     else if(path==='/api/request'){calls.push({path,data});result={accepted:[{id:'job1',status:'queued'}]};}
     else if(path==='/api/chats') {
@@ -65,5 +87,17 @@ try {
   const colors=await page.evaluate(()=>Object.fromEntries(['.chat-session-btn','.chat-input','.chat-container','.chat-markdown'].map(s=>{const c=getComputedStyle(document.querySelector(s));return [s,{color:c.color,background:c.backgroundColor,ink:c.getPropertyValue('--color-ink'),paper:c.getPropertyValue('--color-paper')}];})));await writeFile(join(output,'dark-colors.json'),JSON.stringify(colors,null,2));
   await page.goto(url+'?entry=header');await page.getByRole('button',{name:/按要求生成/}).click();await expect.poll(()=>calls.filter(c=>c.path==='/api/request').length).toBe(1);assert.deepEqual(calls.at(-1).data.remIds,['fixture-rem']);await page.getByRole('button',{name:'打开 RemNote 助手',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.sidebarOpened?.[0])).toBe('sidebar');
   await page.goto(url+'?entry=index');await page.evaluate(()=>window.indexReady);assert((await page.evaluate(()=>window.registeredWidgets)).some(w=>w[0]==='sidebar'&&w[1]==='RightSidebar'));assert((await page.evaluate(()=>window.registeredCommands.map(c=>({id:c.id,shortcut:c.keyboardShortcut})))).some(c=>c.shortcut==='ctrl+shift+g'));
-  assert.deepEqual(errors,[]);await writeFile(join(output,'result.json'),JSON.stringify({passed:true,checks:['IME enter guard','multiline','failed request keeps draft','same request retry','same Thread followup','draft survives reload','native fork selection','320px dark layout','exact selected node','sidebar icon','SDK sidebar and shortcut registration','native approval is visible and never automatic','native interrupt action']}));console.log('Browser fixture: 13 checks passed. Screenshots: '+output);
+  assert(headerReady);
+  const count=calls.length;
+  await page.evaluate(()=>window.registeredCommands.find(c=>c.id==='move-selected-notes').action());
+  const [widget,{capture}]=await page.evaluate(()=>window.sidebarOpened);
+  assert.equal(widget,'sidebar');assert.equal(capture.intent,'move');assert.deepEqual(capture.remIds,['fixture-rem']);
+  await expect.poll(()=>previewResult?.cardCount).toBe(1);
+  assert.match(previewResult.guard,/^[a-f0-9]{64}$/);assert.equal(permits,0);assert(!await page.evaluate(()=>window.moved));
+  await page.goto(url+'?selected');
+  await expect(page.getByText(/已选 1 个节点/)).toBeVisible();assert.equal(calls.length,count);
+  await input.fill('移动到目标文档');await page.getByRole('button',{name:'发送',exact:true}).click();
+  await expect(page.getByText(/已选 1 个节点/)).toHaveCount(0);
+  assert.deepEqual(calls.at(-1).data.context.remIds,['fixture-rem']);
+  assert.deepEqual(errors,[]);await writeFile(join(output,'result.json'),JSON.stringify({passed:true,checks:['IME enter guard','multiline','failed request keeps draft','same request retry','same Thread followup','draft survives reload','native fork selection','320px dark layout','exact selected node','sidebar icon','SDK sidebar and shortcut registration','native approval is visible and never automatic','native interrupt action','move command captures exact selection','move preview reads cards without permission to write','selection sent once with explicit instruction']}));console.log('Browser fixture: 16 checks passed. Screenshots: '+output);
 }finally{await browser.close();await new Promise(r=>server.close(r));}
