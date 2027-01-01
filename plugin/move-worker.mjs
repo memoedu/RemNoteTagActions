@@ -39,6 +39,36 @@ function children(rem){
   return ids;
 }
 
+// RemNote Desktop can leave auxiliary leaf nodes out of the rendered outline.
+// Do not follow links or silently expand a selection to a second subtree.
+async function checkAuxiliaryLeaves(plugin,records,expected,target,job,stopped){
+  const extra=new Map();
+  for(const [key,visible] of expected){
+    const actual=children(records.get(key)),displayed=new Set(visible);
+    if(!same(actual.filter(id=>displayed.has(id)),visible))fail('changed');
+    for(const id of actual){
+      if(displayed.has(id))continue;
+      if(id===target||expected.has(id)||extra.has(id))fail('invalid_tree');
+      extra.set(id,key);
+      if(expected.size+extra.size>2500)fail('too_large');
+    }
+  }
+  const facts=[],ids=[...extra.keys()];
+  for(let i=0;i<ids.length;i+=12){
+    await checkWindow(plugin,job,stopped);
+    const batch=ids.slice(i,i+12),found=await load(plugin,batch);
+    const list=await Promise.all(batch.map(async id=>{
+      const r=found.get(id);
+      if(!r||r.parent!==extra.get(id)||children(r).length||r.type===6||
+         !Number.isFinite(r.updatedAt)||await r.isDocument()||await r.isPowerup()||
+         (await cardState(r)).length)fail('unlisted_node');
+      return [id,r.parent,r.type,r.updatedAt];
+    }));
+    facts.push(...list);
+  }
+  return facts;
+}
+
 async function regular(rem){
   // RemType.PORTAL = 6. Moving an item displayed through a portal, a database
   // property or a powerup is ambiguous. Only handle physical outline nodes.
@@ -100,40 +130,58 @@ async function observe(plugin,job,stopped,watch=[]){
   const containers=await load(plugin,watchIds);
   const lists=watchIds.map(key=>[key,children(containers.get(key))]);
   const siblings=new Map(lists);
-  if(!watch.length&&await hash(siblings.get(target))!==job.plan.targetChildren)fail('changed');
+  if(!watch.length){
+    // Desktop may omit empty or internal children of the destination. Keep
+    // every physical sibling in the guard, insertion index and final check.
+    // The selected subtrees themselves must still match in full below.
+    const visible=new Set(job.plan.visibleChildren);
+    const actual=siblings.get(target);
+    if(await hash(actual.filter(key=>visible.has(key)))!==job.plan.targetChildren||
+       ids.some(key=>actual.includes(key)!==visible.has(key)))fail(job.op==='commit'?'changed':'invalid_tree');
+  }
   for(const [i,key] of ids.entries()){
     if(parents[i]&&!siblings.get(parents[i])?.includes(key))fail('changed');
     if(roots.has(parents[i]))fail('overlap');
   }
+  const auxiliary=await checkAuxiliaryLeaves(plugin,records,expected,target,job,stopped);
   for(let start=0;start<nodes.length;start+=16){
     if(stopped()||Date.now()>=job.expiresAt)fail('expired');
     const chunk=nodes.slice(start,start+16);
     const facts=await Promise.all(chunk.map(async ([key,parent])=>{
       const rem=records.get(key);
       if(!roots.has(key)&&rem.parent!==parent)fail('changed');
-      if(!same(children(rem),expected.get(key)))fail('changed');
       if(rem.type===6)fail('special_rem');
       return {key,parent,type:rem.type,cards:await cardState(rem)};
     }));
     for(const {key,parent,type,cards} of facts){
-      tree.push([key,parent,type,expected.get(key)]);
+      tree.push([key,parent,type,children(records.get(key))]);
       states.push(...cards);
     }
   }
   if(new Set(states.map(x=>x[0])).size!==states.length)fail('cards_unavailable');
-  const payload=await hash([tree,states]);
+  const payload=await hash([tree,states,auxiliary]);
   const guard=await hash([parents,lists,ancestry,payload,job.plan.content]);
   await checkWindow(plugin,job,stopped);
-  return {guard,payload,parents,lists,ancestry,cardCount:states.length,remCount:nodes.length};
+  return {guard,payload,parents,lists,ancestry,tree,auxiliary,cardCount:states.length,remCount:nodes.length,
+    auxiliaryLeafCount:auxiliary.length};
 }
 
 // Reading a large set of cards can take a while. Re-check the source and
 // destination boundaries after the last network round trip, before moving.
 async function checkBoundaries(plugin,job,before,stopped){
   const {ids}=job.plan;
-  const {parents,lists,ancestry}=before;
-  const keys=[...new Set([...ids,...lists.map(([key])=>key),...ancestry])];
+  const {parents,lists,ancestry,tree,auxiliary}=before;
+  const keys=[...new Set([...tree,...auxiliary,...lists].map(([key])=>key).concat(ancestry))];
   const latest=await load(plugin,keys);
+  for(const [key,parent,type,order] of tree){
+    const r=latest.get(key);
+    if((parent!==null&&r.parent!==parent)||r.type!==type||!same(children(r),order))fail('changed');
+  }
+  for(const [key,parent,type,modified] of auxiliary){
+    const r=latest.get(key);
+    if(r.parent!==parent||r.type!==type||children(r).length||r.updatedAt!==modified||
+       (await cardState(r)).length)fail('changed');
+  }
   for(const [index,key] of ids.entries())
     if((latest.get(key).parent??null)!==parents[index])fail('changed');
   for(const [key,list] of lists)
@@ -153,7 +201,7 @@ function intendedLists(before,plan){
 }
 
 const safeErrors=new Set(['expired','kb_changed','window_changed','missing','cards_unavailable',
-  'cycle','overlap','invalid_tree','special_rem','changed','not_permitted','no_change']);
+  'cycle','overlap','invalid_tree','special_rem','changed','not_permitted','no_change','unlisted_node','too_large']);
 
 // Exactly one native bulk operation. A lost response is never a reason to
 // issue a second move, delete or reconstruct any Rem.
@@ -164,7 +212,8 @@ export async function handleMove(plugin,job,permit,stopped=()=>false){
     const {ids,target,position}=job.plan;
     const desired=intendedLists(before,job.plan);
     const unchanged=same(before.lists,desired);
-    const facts={parents:before.parents,guard:before.guard,remCount:before.remCount,cardCount:before.cardCount};
+    const facts={parents:before.parents,guard:before.guard,remCount:before.remCount,
+      cardCount:before.cardCount,auxiliaryLeafCount:before.auxiliaryLeafCount};
     if(job.op==='preview')return {...facts,unchanged};
     if(job.op!=='commit'||before.guard!==job.guard)fail('changed');
     if(unchanged)return {...facts,unchanged:true,verified:true};

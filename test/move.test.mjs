@@ -88,6 +88,51 @@ test('SDK uses one in-place move, retaining all descendants, card IDs, schedules
     assert.equal(again.error,'changed');assert.equal(f.events.length,1);
   }
 });
+test('non-rendered destination children keep their physical order and stay in the preview guard',async()=>{
+  const f=fixture(),job=f.job();
+  f.nodes.get('dest').children=['hidden1','first','hidden2'];
+  const preview=await handleMove(f.plugin,job);
+  assert(!preview.error,preview.error);
+  const commit={...job,op:'commit',guard:preview.guard};
+  f.nodes.get('dest').children=['first','hidden1','hidden2'];
+  assert.equal((await handleMove(f.plugin,commit,()=>assert.fail('stale preview'))).error,'changed');
+  f.nodes.get('dest').children=['hidden1','first','hidden2'];
+  assert((await handleMove(f.plugin,commit,async()=>true)).verified);
+  assert.deepEqual(f.nodes.get('dest').children,['hidden1','first','hidden2','a','b']);
+  assert.equal(f.events[0].index,3);
+  const g=fixture(),p=g.job();
+  g.nodes.get('dest').children=['hidden'];
+  assert.equal((await handleMove(g.plugin,p)).error,'invalid_tree');
+  g.nodes.get('dest').children=['first','a'];
+  assert.equal((await handleMove(g.plugin,p)).error,'invalid_tree');
+  g.nodes.get('dest').children=['first'];
+  g.nodes.get('a').children.push('hidden');
+  assert.equal((await handleMove(g.plugin,p)).error,'missing');
+  assert.throws(()=>validatePlan({...p.plan,visibleChildren:[]}),/invalid_request/);
+});
+test('only fully verified auxiliary leaves can accompany the displayed subtree',async()=>{
+  const f=fixture(),job=f.job(),a=f.nodes.get('a');
+  const hidden={_id:'aux',parent:'a',type:0,updatedAt:7,children:[],
+    isDocument:async()=>false,isPowerup:async()=>false,getCards:async()=>[]};
+  f.nodes.set('aux',hidden);
+  a.children.unshift('aux');
+  const preview=await handleMove(f.plugin,job);
+  assert.equal(preview.auxiliaryLeafCount,1);
+  const write={...job,op:'commit',guard:preview.guard};
+  for(const patch of [
+    {parent:'unrelated'},{children:['leaf']},{type:6},{updatedAt:undefined},{isDocument:async()=>true},
+    {isPowerup:async()=>true},{getCards:async()=>[{_id:'omitted',remId:'aux',repetitionHistory:[]}]}
+  ]){
+    f.nodes.set('aux',{...hidden,...patch});
+    assert.equal((await handleMove(f.plugin,write,()=>assert.fail('unexpected move'))).error,'unlisted_node');
+  }
+  f.nodes.set('aux',{...hidden,updatedAt:8});
+  assert.equal((await handleMove(f.plugin,write,()=>assert.fail('stale version'))).error,'changed');
+  f.nodes.set('aux',hidden);
+  const result=await handleMove(f.plugin,write,async()=>true);
+  assert(result.verified);assert.equal(result.auxiliaryLeafCount,1);assert.equal(result.cardCount,3);
+  assert.deepEqual(a.children,['aux','leaf']);assert.equal(f.events.length,1);
+});
 test('same parent reorder and no-op have stable results, without a duplicate write',async()=>{
   const f=fixture(),args={ids:['b','a'],target:'old',position:'bottom'};
   const job=await prepared(f,args);
@@ -137,6 +182,8 @@ test('SDK refuses changed parents, special nodes, missing cards, changed reviews
     assert(r.error,name);assert.equal(f.events.length,0,name);
   }
   const f=fixture(),job=await prepared(f);
+  assert.equal((await handleMove(f.plugin,job,async()=>{f.nodes.get('a').children.push('late');return true;})).error,'changed');
+  f.nodes.get('a').children.pop();
   assert.equal((await handleMove(f.plugin,job,async()=>{f.nodes.get('dest').children.push('added');return true;})).error,'changed');
   f.nodes.get('dest').children.pop();
   assert.equal((await handleMove(f.plugin,job,async()=>false)).error,'not_permitted');

@@ -100,12 +100,13 @@ export async function runMove(api,op,options){
     // With a lost response we cannot know whether the client got the permit.
     if(op==='commit'&&!['no_reader','expired','busy','cancelled','kb_changed','window_changed','missing',
       'cycle','changed','invalid_tree','special_rem','cards_unavailable','not_permitted','sdk_unavailable',
-      'no_change','invalid_request','disabled'].includes(e.message))bad('unverified');
+      'no_change','invalid_request','disabled','unlisted_node','too_large'].includes(e.message))bad('unverified');
     throw e;
   }
   if(!id(result.kbId)||(expectedKb&&result.kbId!==expectedKb))
     bad(op==='commit'?'unverified':'kb_changed');
   const output={kbId:result.kbId,remCount:result.remCount,cardCount:result.cardCount,
+    auxiliaryLeafCount:result.auxiliaryLeafCount??0,
     position:selected.position,destination:before.destination,
     sources:before.roots.map(({id,title,remCount},index)=>({id,title,remCount,oldParent:result.parents[index]}))};
   if(op==='preview'){

@@ -62,7 +62,8 @@ export function buildPlan(documents,selection){
   const keep=direct.filter(x=>!ids.includes(x));
   const desired=position==='top'?[...ids,...keep]:[...keep,...ids];
   return {
-    plan:{ids,target,position,nodes,targetChildren:digest(direct),content:digest([roots.map(r=>r.hash),destination.hash])},
+    plan:{ids,target,position,nodes,visibleChildren:direct,targetChildren:digest(direct),
+      content:digest([roots.map(r=>r.hash),destination.hash])},
     roots,destination:{id:target,title:destination.title},direct,desired
   };
 }
@@ -71,6 +72,9 @@ export function validatePlan(plan){
   validateTarget(plan);
   if(!Array.isArray(plan.nodes)||!plan.nodes.length||plan.nodes.length>MAX_NODES||
     ![plan.content,plan.targetChildren].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)))bad('invalid_request');
+  if(!Array.isArray(plan.visibleChildren)||!plan.visibleChildren.every(id)||
+    new Set(plan.visibleChildren).size!==plan.visibleChildren.length||
+    digest(plan.visibleChildren)!==plan.targetChildren)bad('invalid_request');
   const seen=new Set(),roots=[];
   for(const pair of plan.nodes){
     if(!Array.isArray(pair)||pair.length!==2)bad('invalid_request');

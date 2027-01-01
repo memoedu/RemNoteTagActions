@@ -1,11 +1,12 @@
 import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {join} from 'node:path';
 import {id,jsonRead,jsonWrite,same} from './io.mjs';
-import {bad,validatePlan,validIds} from './move-plan.mjs';
+import {bad,MAX_NODES,validatePlan,validIds} from './move-plan.mjs';
 
 const validHash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const failures=new Set(['expired','kb_changed','window_changed','missing','cards_unavailable','cycle',
-  'overlap','invalid_tree','special_rem','changed','not_permitted','no_change','unverified','sdk_unavailable']);
+  'overlap','invalid_tree','special_rem','changed','not_permitted','no_change','unverified','sdk_unavailable',
+  'too_large','unlisted_node']);
 const overlaps=(a,b)=>a.some(x=>b.includes(x));
 
 // A separate client credential is never embedded in plugin frames. The normal
@@ -135,18 +136,22 @@ export class MoveBridge {
   }
   finish(data){
     const job=this.active(data),r=data.result;
+    const auxiliaryLeafCount=r?.auxiliaryLeafCount??0;
     const error=()=>job.finish({error:job.permitted?'unverified':'sdk_unavailable'});
     if(r?.error)job.finish({error:failures.has(r.error)?r.error:job.permitted?'unverified':'sdk_unavailable'});
     else if(!validHash(r?.guard)||!Number.isSafeInteger(r.cardCount)||r.cardCount<0||
+            !Number.isSafeInteger(auxiliaryLeafCount)||auxiliaryLeafCount<0||r.remCount+auxiliaryLeafCount>MAX_NODES||
             r.remCount!==job.plan.nodes.length||!Array.isArray(r.parents)||r.parents.length!==job.plan.ids.length||
             !r.parents.every(x=>x===null||id(x))||typeof r.unchanged!=='boolean')error();
     else{
-      const stats={kbId:job.claimed,parents:r.parents,remCount:r.remCount,cardCount:r.cardCount,unchanged:r.unchanged};
+      const stats={kbId:job.claimed,parents:r.parents,remCount:r.remCount,cardCount:r.cardCount,
+        auxiliaryLeafCount,unchanged:r.unchanged};
       if(job.op==='preview'){
         const previewId=randomUUID(),deadline=Date.now()+this.times.ttlMs;
         this.previews.set(previewId,{...stats,guard:r.guard,plan:job.plan,panes:job.panes,deadline});
         job.finish({...stats,previewId,expiresAt:new Date(deadline).toISOString()});
       }else if(r.verified!==true||r.guard!==job.preview.guard||r.cardCount!==job.preview.cardCount||
+               auxiliaryLeafCount!==job.preview.auxiliaryLeafCount||
                !same(r.parents,job.preview.parents)||r.unchanged!==job.preview.unchanged||
                (!job.permitted&&!r.unchanged))error();
       else job.finish({...stats,verified:true});

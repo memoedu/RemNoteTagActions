@@ -52,7 +52,7 @@ try {
       previewSent=true;
       result={job:{...data,op:'preview',jobId:'preview',expiresAt:Date.now()+30000,
         plan:{ids:['fixture-rem'],target:'dest',position:'bottom',nodes:[['fixture-rem',null],['leaf','fixture-rem']],
-          targetChildren:digest([]),content:'a'.repeat(64)}}};
+          visibleChildren:[],targetChildren:digest([]),content:'a'.repeat(64)}}};
     }
     else if(path==='/api/move/permit'){permits++;result={ok:false};}
     else if(path==='/api/move/result'){previewResult=data.result;result={ok:true};}
